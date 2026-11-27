@@ -15,6 +15,7 @@
 
 import subprocess
 import os
+import shutil
 import time
 import sys
 from threading import Thread
@@ -76,8 +77,20 @@ class CommandRunner:
             pass
         out_fd.close()
 
+    @staticmethod
+    def _resolve_executable(command) -> list:
+        """
+        Replaces the executable with its full path. On Windows, subprocess can't start a
+        batch file such as xsim.bat by its short name, but it can by its full path.
+        """
+        if command and isinstance(command[0], str):
+            executable = shutil.which(command[0])
+            if executable:
+                return [executable] + list(command[1:])
+        return command
+
     def _get_process(self, command, path):
-        return subprocess.Popen(command,
+        return subprocess.Popen(self._resolve_executable(command),
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,
                                 universal_newlines=True,  # Stdout/stderr are opened in text mode
