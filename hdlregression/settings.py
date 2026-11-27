@@ -747,8 +747,10 @@ class SimulatorDetector:
     ) -> bool:
         try:
             # Capturing the output instead of sending it to DEVNULL
+            # Start the simulator by its full path: on Windows, subprocess can't start a
+            # batch file such as xsim.bat by its short name.
             result = subprocess.run(
-                [simulator_call, version_call],
+                [shutil.which(simulator_call) or simulator_call, version_call],
                 check=True,
                 stdout=subprocess.PIPE,  # Capture stdout
                 stderr=subprocess.PIPE,  # Capture stderr to handle any error messages
