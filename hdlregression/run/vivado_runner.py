@@ -38,6 +38,8 @@ class VivadoRunner(SimRunner):
         super().__init__(project)
         self.logger = Logger(name=__name__, project=project)
         self.project = project
+        # (library name, configuration name) of the configurations that didn't compile
+        self.failed_configurations = set()
 
     @classmethod
     def _is_simulator(cls, simulator) -> bool:
@@ -118,11 +120,12 @@ class VivadoRunner(SimRunner):
         entity with several architectures is therefore elaborated from a VHDL configuration
         that selects the architecture. Configurations must be in the library of their entity,
         so they are compiled here, before any test runs, and parallel tests never write to a
-        library.
+        library. A test whose configuration didn't compile fails in _simulate().
         """
         libraries_path = self._get_libraries_path()
         config_path = os.path.join(libraries_path, 'configurations')
         compiled = set()
+        self.failed_configurations = set()
 
         for test in test_list:
             if not self._has_several_architectures(test):
@@ -133,18 +136,27 @@ class VivadoRunner(SimRunner):
                 continue
             compiled.add((library_name, config_name))
 
-            os.makedirs(config_path, exist_ok=True)
             config_file = os.path.join(config_path, "{}.{}.vhd".format(library_name, config_name))
-            with open(config_file, 'w') as file:
-                file.write("configuration {} of {} is\n".format(config_name, test.get_name()))
-                file.write("  for {}\n".format(test.get_arch().get_name()))
-                file.write("  end for;\n")
-                file.write("end configuration {};\n".format(config_name))
+            try:
+                os.makedirs(config_path, exist_ok=True)
+                with open(config_file, 'w') as file:
+                    file.write("configuration {} of {} is\n".format(config_name, test.get_name()))
+                    file.write("  for {}\n".format(test.get_arch().get_name()))
+                    file.write("  end for;\n")
+                    file.write("end configuration {};\n".format(config_name))
+                success = True
+            except OSError as error:
+                self.logger.error("Failed to write {}: {}".format(config_file, error))
+                success = False
 
-            command = [self._get_simulator_executable('xvhdl'), "-work", library_name,
-                       self._forward_slashes(config_file)]
-            command += self.project.settings.get_com_options(hdl_lang="vhdl")
-            if not self._run_cmd(command=command, path=libraries_path):
+            if success:
+                command = [self._get_simulator_executable('xvhdl'), "-work", library_name,
+                           self._forward_slashes(config_file)]
+                command += self.project.settings.get_com_options(hdl_lang="vhdl")
+                success = self._run_cmd(command=command, path=libraries_path)
+
+            if not success:
+                self.failed_configurations.add((library_name, config_name))
                 self.logger.error("Failed to compile configuration {} for {}.{}".format(
                     config_name, library_name, test.get_name()))
 
@@ -213,6 +225,16 @@ class VivadoRunner(SimRunner):
     def _simulate(self, test, generic_call, module_call) -> bool:
         transcript_file = os.path.join(test.get_test_path(), "transcript")
 
+        if self._has_several_architectures(test):
+            configuration = (test.get_library().get_name(), self._get_configuration_name(test))
+            if configuration in self.failed_configurations:
+                # Without its configuration, xelab can't select the architecture of this test.
+                test.clear_output()
+                test.add_output("ERROR: configuration {}.{} didn't compile; the test wasn't run".format(
+                    *configuration))
+                test.inc_num_sim_errors()
+                return False
+
         elaborate = [self._get_simulator_executable('xelab'), '-f', self.ELABORATE_OPTION_FILE]
         if not self._run_cmd(command=elaborate, path=test.get_test_path(), test=test):
             return False
@@ -222,7 +244,3 @@ class VivadoRunner(SimRunner):
         simulate += self.project.settings.get_runtime_options() or []
         return self._run_cmd(command=simulate, path=test.get_test_path(),
                              output_file=transcript_file, test=test)
-
-    def _get_ignored_error_detection_str(self) -> str:
-        # This should include any XSIM-specific ignored errors
-        return r'^\/\/  (Reconnected|Lost connection) to license server'
