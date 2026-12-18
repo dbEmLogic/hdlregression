@@ -20,6 +20,8 @@ import pytest
 
 import hdlregression.hdlregression as hdlregression_module
 from hdlregression import HDLRegression
+from hdlregression.run.hdltests import TestStatus
+from hdlregression.run.vivado_runner import VivadoRunner
 from hdlregression.settings import SimulatorDetector
 
 
@@ -125,6 +127,40 @@ def test_vivado_selects_each_architecture():
         arch = test.get_arch().get_name()
         output = "\n".join(test.get_output_no_format())
         assert "{} : sim done".format(arch) in output, output
+
+
+def test_vivado_fails_test_when_its_configuration_does_not_compile(monkeypatch):
+    """A test fails, and isn't elaborated, when the configuration for its architecture didn't compile."""
+    run_cmd = VivadoRunner._run_cmd
+    architectures_run = []
+
+    def run_cmd_failing_for_arch_2(self, command, path="./", output_file=None, test=None):
+        if any("hdlregression_cfg_my_tb_arch_arch_2" in str(argument) for argument in command):
+            return False
+        if test is not None:
+            architectures_run.append(test.get_arch().get_name())
+        return run_cmd(self, command, path=path, output_file=output_file, test=test)
+
+    monkeypatch.setattr(VivadoRunner, "_run_cmd", run_cmd_failing_for_arch_2)
+
+    hr = HDLRegression(simulator="VIVADO")
+    for name in ("my_tb_ent.vhd", "my_tb_arch_1.vhd", "my_tb_arch_2.vhd", "my_tb_arch_3_4.vhd"):
+        hr.add_files(tb_file(name), "arch_lib")
+    hr.set_result_check_string("sim done")
+
+    result = hr.start()
+
+    assert result == 1
+    status = {test.get_arch().get_name(): test.get_status() for test in hr.runner.get_test_list()}
+    assert status == {
+        "arch_1": TestStatus.PASS,
+        "arch_2": TestStatus.FAIL,
+        "arch_3": TestStatus.PASS,
+        "arch_4": TestStatus.PASS,
+    }
+    assert "arch_2" not in architectures_run
+    arch_2 = [test for test in hr.runner.get_test_list() if test.get_arch().get_name() == "arch_2"][0]
+    assert "hdlregression_cfg_my_tb_arch_arch_2" in "\n".join(arch_2.get_output_no_format())
 
 
 def test_vivado_verilog():
